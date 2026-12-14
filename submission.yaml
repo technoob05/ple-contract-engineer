@@ -1,0 +1,14 @@
+# Copyright 2026 Dao Sy Duy Minh
+# Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+name: contract-engineer
+model_api: openai-compatible/gemini-3-flash
+model_base_url: https://llm.example.org/v1
+install: >-
+  uv venv --python 3.12 /opt/harness/venv
+  && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
+serve: /opt/harness/venv/bin/python {src}/serve.py
+env:
+  REASONING_EFFORT: "high"
+  MAX_OUTPUT_TOKENS: "32000"
+  COMPACT_AT_TOKENS: "200000"
