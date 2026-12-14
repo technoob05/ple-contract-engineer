@@ -68,7 +68,7 @@ jobs:
           git clone -q https://github.com/google-research/ple kit-repo
           git -C kit-repo checkout -q "$PLE_KIT_COMMIT"
           uv tool install -q "harbor==$HARBOR_VERSION" --with websockets
-          uv tool install -q "kaggle==2.2.5"
+          uv tool install -q --python 3.12 "kaggle==2.2.5" --with six
           kaggle --version
       - name: Harness overrides (ablations only)
         if: ${{ inputs.env_overrides != '' }}
