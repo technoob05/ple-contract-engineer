@@ -210,7 +210,11 @@ class ContractAgent(engine.Agent):
           "1. Quote each explicit requirement of the task (deliverables, fields, sheets, sections, checks, formats).\n"
           "2. For each, open the file and show the evidence that it is met (path and the value or section), or mark it "
           "UNMET.\n"
-          "3. Re-run your calculation scripts and check units and orders of magnitude of the key results.\n"
+          "3. Hard constraints are all-or-nothing: a design that meets 9 of 10 scores like one that meets none. Write "
+          "/tmp/work/check_constraints.py (outside the deliverable folders) with one assert per hard constraint of the task (limits, "
+          "clearances, capacities, code checks, required fields), reading the values from your deliverable files, "
+          "not from your memory. Run it and fix the design until every assert passes.\n"
+          "4. Re-run your calculation scripts and check units and orders of magnitude of the key results.\n"
           "Fix every UNMET item and every error you find, then answer with your final summary."
       )
     return None
