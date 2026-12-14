@@ -329,6 +329,11 @@ if ENGINEER_PROMPT:
 
 
 async def solve(session: taskbridge.Session) -> str:
+  cap = float(os.environ.get("PLE_MAX_MINUTES", "0") or 0) * 60
+  if cap > 0:
+    import time  # pylint: disable=g-import-not-at-top
+    limit = time.monotonic() + cap
+    session.deadline = limit if session.deadline is None else min(session.deadline, limit)
   print(
       f"task: workdir {session.workdir}, model {engine.MODEL}, {len(session.mcp_servers)} MCP server(s), "
       f"preflight={PREFLIGHT} gate={GATE} audit={AUDIT} closing={CLOSING} prompt={ENGINEER_PROMPT}",

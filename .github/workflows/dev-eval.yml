@@ -1,0 +1,123 @@
+name: dev-eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      tasks:
+        description: "Comma-separated dev task ids, or 'all'"
+        required: true
+        default: "data-center-site-model,fire-test-validation-memo"
+      env_overrides:
+        description: "Harness env overrides for an ablation, e.g. PLE_AUDIT=0,PLE_GATE=0 (empty = the submitted config)"
+        required: false
+        default: ""
+      label:
+        description: "Run label"
+        required: true
+        default: "dev"
+
+permissions:
+  contents: read
+
+env:
+  PLE_KIT_COMMIT: 5cf736f8b6e6f28eea71cae52de0c3bedaa88fa2
+  HARBOR_VERSION: "0.20.0"
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      tasks: ${{ steps.t.outputs.tasks }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: t
+        env:
+          TASKS: ${{ inputs.tasks }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          raw = os.environ["TASKS"].strip()
+          if raw == "all":
+              ids = [l.split()[-1] for l in open("tools/dev_task_ids.txt") if l.strip()]
+          else:
+              ids = [t.strip() for t in raw.split(",") if t.strip()]
+          print("tasks=" + json.dumps(ids))
+          PY
+
+  task:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        task: ${{ fromJson(needs.plan.outputs.tasks) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: entry
+      - name: Free disk for task images
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          docker system prune -af >/dev/null
+          df -h / | tail -1
+      - uses: astral-sh/setup-uv@v6
+      - name: Kit, Harbor and Kaggle CLI
+        run: |
+          git clone -q https://github.com/google-research/ple kit-repo
+          git -C kit-repo checkout -q "$PLE_KIT_COMMIT"
+          uv tool install -q "harbor==$HARBOR_VERSION" --with websockets
+          uv tool install -q kaggle
+      - name: Harness overrides (ablations only)
+        if: ${{ inputs.env_overrides != '' }}
+        env:
+          OVERRIDES: ${{ inputs.env_overrides }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          p = "entry/submission.yaml"; s = open(p).read()
+          for kv in os.environ["OVERRIDES"].split(","):
+              k, v = kv.split("=", 1)
+              line = f'  {k.strip()}: "{v.strip()}"'
+              if re.search(rf"^  {k.strip()}:", s, re.M):
+                  s = re.sub(rf"^  {k.strip()}:.*$", line, s, flags=re.M)
+              else:
+                  s = s.rstrip() + "\n" + line + "\n"
+          open(p, "w").write(s)
+          print(s)
+          PY
+          git -C entry -c user.name=ci -c user.email=ci@local commit -qam "ablation overrides" 
+      - name: Start the model relay
+        env:
+          KAGGLE_TOKENS: ${{ secrets.KAGGLE_TOKENS }}
+        run: |
+          RELAY_KEY=$(openssl rand -hex 24)
+          echo "::add-mask::$RELAY_KEY"
+          echo "RELAY_KEY=$RELAY_KEY" >> "$GITHUB_ENV"
+          RELAY_KEY=$RELAY_KEY RELAY_USAGE_LOG=$PWD/relay_usage.jsonl nohup python3 entry/tools/kaggle_proxy_relay.py --port 4000 > relay.log 2>&1 &
+          sleep 3
+          curl -sf -H "Authorization: Bearer $RELAY_KEY" http://localhost:4000/v1/models > /dev/null && echo relay up
+      - name: Run the dev task
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          umask 077
+          printf 'MODEL_PROXY_URL=http://localhost:4000\nMODEL_PROXY_KEY=%s\nHF_TOKEN=%s\nJUDGE_MODEL=claude-sonnet-5\n' "$RELAY_KEY" "$HF_TOKEN" > local.env
+          cd kit-repo
+          DOCKER_DEFAULT_PLATFORM=linux/amd64 uv run python eval/run.py ../entry --env-file ../local.env \
+            --tasks "${{ matrix.task }}" --trials 1 --attempts 2 --out ../out/run || echo "eval exit $?"
+      - name: Encrypt and upload the run
+        if: always()
+        env:
+          RESULT_KEY: ${{ secrets.RESULT_KEY }}
+        run: |
+          cp relay_usage.jsonl relay.log out/ 2>/dev/null || true
+          tar czf - out | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:RESULT_KEY -out run.tgz.enc
+          ls -la run.tgz.enc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ inputs.label }}-${{ matrix.task }}
+          path: run.tgz.enc
+          retention-days: 14

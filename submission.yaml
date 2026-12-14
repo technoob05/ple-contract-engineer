@@ -2,13 +2,14 @@
 # Licensed under the Apache License, Version 2.0 (see LICENSE).
 
 name: contract-engineer
-model_api: openai-compatible/gemini-3-flash
-model_base_url: https://llm.example.org/v1
+model_api: google-cloud/gpt-oss-120b
 install: >-
   uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
 serve: /opt/harness/venv/bin/python {src}/serve.py
+# gpt-oss 120B has a 131,072-token window: compact at 90,000 and leave room for a 16,000-token reply.
 env:
   REASONING_EFFORT: "high"
-  MAX_OUTPUT_TOKENS: "32000"
-  COMPACT_AT_TOKENS: "200000"
+  MAX_OUTPUT_TOKENS: "16000"
+  COMPACT_AT_TOKENS: "90000"
+  PLE_MAX_MINUTES: "300"
