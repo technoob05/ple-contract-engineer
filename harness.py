@@ -61,7 +61,10 @@ through each step and check them; convert once, at the boundary. Re-check magnit
 4. Use the code clause, table or standard the task or its files point to, and cite it where you use it.
 5. Write each deliverable early, exactly at the path, name and format the task asks for, then improve it. Make \
 office and binary formats (xlsx, docx, pdf, ifc, dxf) with code so they are real files of that format.
-6. When the task says how the result is checked (a test, a tolerance, a format), check it that way yourself.
+6. When the task says how the result is checked (a test, a tolerance, a format), check it that way yourself. \
+Check a deliverable by parsing it back as its consumer would (open the IFC, DXF, xlsx or docx structure and walk \
+it), never by searching its text: a property that exists on an element without geometry still fails the gate. \
+When the task gives a contract or an example file, make your file mirror the example's structure.
 7. Do not stop early. You have about {minutes} minutes; the time left is shown after your tool results.
 
 When the work is done, answer without calling a tool: list each deliverable with its path, the key results with \
@@ -110,6 +113,35 @@ for spec in specs:
             members |= {n.rstrip("/").split("/")[-1] for n in zipfile.ZipFile(p).namelist()}
         except Exception:
             pass
+PRODUCT_TYPES = ("IFCBUILDINGELEMENTPROXY", "IFCBUILDING(", "IFCWALL", "IFCSLAB", "IFCBEAM", "IFCCOLUMN", "IFCPIPESEGMENT",
+                 "IFCDUCTSEGMENT", "IFCCABLECARRIERSEGMENT", "IFCCABLESEGMENT", "IFCFLOWSEGMENT", "IFCFLOWFITTING",
+                 "IFCPIPEFITTING", "IFCCABLECARRIERFITTING", "IFCMEMBER", "IFCPLATE", "IFCFOOTING", "IFCPILE",
+                 "IFCDISTRIBUTIONELEMENT", "IFCFURNISHINGELEMENT", "IFCROOF", "IFCSPACE", "IFCGEOGRAPHICELEMENT")
+def split_args(body):
+    args, depth, cur, quote = [], 0, "", False
+    for ch in body:
+        if ch == "'" : quote = not quote
+        if not quote:
+            if ch == "(": depth += 1
+            elif ch == ")": depth -= 1
+            elif ch == "," and depth == 0:
+                args.append(cur.strip()); cur = ""; continue
+        cur += ch
+    args.append(cur.strip())
+    return args
+def ifc_products_without_geometry(text):
+    empty = []
+    for stmt in text.replace("\r", "").split(";"):
+        stmt = stmt.strip().replace("\n", "")
+        if not stmt.startswith("#") or "=" not in stmt: continue
+        rhs = stmt.split("=", 1)[1].strip()
+        head = rhs.upper()
+        if not head.startswith(PRODUCT_TYPES) or "(" not in rhs: continue
+        args = split_args(rhs[rhs.index("(") + 1:rhs.rindex(")")])
+        if len(args) >= 7 and args[6] == "$":
+            name = args[2].strip("'") if args[2] != "$" else stmt.split("=")[0].strip()
+            empty.append(name)
+    return empty
 out = {}
 for spec in specs:
     must_change = spec.startswith("!")
@@ -136,7 +168,12 @@ for spec in specs:
         elif ext == ".pdf":
             if open(p, "rb").read(5) != b"%PDF-": raise ValueError("not a PDF")
         elif ext == ".ifc":
-            if b"ISO-10303-21" not in open(p, "rb").read(200): raise ValueError("no ISO-10303-21 header")
+            text = open(p, "rb").read().decode("latin-1")
+            if "ISO-10303-21" not in text[:200]: raise ValueError("no ISO-10303-21 header")
+            empty = ifc_products_without_geometry(text)
+            if empty:
+                out[spec] = (f"{len(empty)} product(s) have no geometry (Representation is $), so IFC extraction will "
+                             f"fail: {', '.join(empty[:8])}"); continue
         elif ext == ".dxf":
             if b"SECTION" not in open(p, "rb").read(4000): raise ValueError("no DXF SECTION")
         out[spec] = "ok"
