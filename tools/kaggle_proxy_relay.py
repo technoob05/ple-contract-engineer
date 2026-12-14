@@ -181,6 +181,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """The proxy's gpt-oss stream drops tool calls (every delta null), so the relay asks without streaming and
         replays the complete answer as an OpenAI SSE stream."""
         d = json.loads(resp.read())
+        dump = os.environ.get("RELAY_DUMP")
+        if dump:
+            os.makedirs(dump, exist_ok=True)
+            with LOCK:
+                STATE["n"] = STATE.get("n", 0) + 1
+                n = STATE["n"]
+            if n <= 40:
+                with open(os.path.join(dump, f"{n:03d}.json"), "w") as f:
+                    json.dump({"request": req, "response": d}, f)
         choice = (d.get("choices") or [{}])[0]
         msg = choice.get("message") or {}
         base = {"id": d.get("id", "relay"), "object": "chat.completion.chunk", "created": d.get("created", int(time.time())),

@@ -97,7 +97,7 @@ jobs:
           RELAY_KEY=$(openssl rand -hex 24)
           echo "::add-mask::$RELAY_KEY"
           echo "RELAY_KEY=$RELAY_KEY" >> "$GITHUB_ENV"
-          RELAY_KEY=$RELAY_KEY RELAY_USAGE_LOG=$PWD/relay_usage.jsonl nohup python3 entry/tools/kaggle_proxy_relay.py --port 4000 > relay.log 2>&1 &
+          RELAY_DUMP=$PWD/out/dump RELAY_KEY=$RELAY_KEY RELAY_USAGE_LOG=$PWD/relay_usage.jsonl nohup python3 entry/tools/kaggle_proxy_relay.py --port 4000 > relay.log 2>&1 &
           sleep 3
           curl -sf -H "Authorization: Bearer $RELAY_KEY" http://localhost:4000/v1/models > /dev/null && echo relay up
       - name: Run the dev task
