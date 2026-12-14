@@ -113,6 +113,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if req.get("reasoning_effort") in ("max", "xhigh"):
             req["reasoning_effort"] = "high"
         path = self.path.split("/v1", 1)[-1] or "/chat/completions"
+        want_stream = bool(req.get("stream"))
+        if want_stream:
+            req["stream"] = False
+            req.pop("stream_options", None)
         n = len(self.tokens)
         for _ in range(n):
             i = STATE["i"] % n
@@ -137,6 +141,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.fail(e.code, body.decode("utf-8", "replace"))
                 except Exception as e:  # noqa: BLE001
                     return self.fail(502, f"relay upstream error: {e}")
+                if want_stream:
+                    return self.synth_stream(resp, i, asked, req)
                 return self.relay(resp, i, asked, req)
             with LOCK:
                 STATE["i"] += 1
@@ -170,6 +176,42 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with LOCK, open(USAGE, "a") as f:
             f.write(json.dumps({"t": time.time(), "identity": i, "asked": asked, "model": req["model"],
                                 "usage": last_usage(tail)}) + "\n")
+
+    def synth_stream(self, resp, i, asked, req):
+        """The proxy's gpt-oss stream drops tool calls (every delta null), so the relay asks without streaming and
+        replays the complete answer as an OpenAI SSE stream."""
+        d = json.loads(resp.read())
+        choice = (d.get("choices") or [{}])[0]
+        msg = choice.get("message") or {}
+        base = {"id": d.get("id", "relay"), "object": "chat.completion.chunk", "created": d.get("created", int(time.time())),
+                "model": d.get("model", req["model"])}
+        chunks = []
+        first = {"role": "assistant", "content": msg.get("content") or ""}
+        for k in ("reasoning_content", "reasoning"):
+            if msg.get(k):
+                first[k] = msg[k]
+        chunks.append({**base, "choices": [{"index": 0, "delta": first, "finish_reason": None}]})
+        for n, tc in enumerate(msg.get("tool_calls") or []):
+            fn = tc.get("function") or {}
+            chunks.append({**base, "choices": [{"index": 0, "finish_reason": None, "delta": {"tool_calls": [
+                {"index": n, "id": tc.get("id") or f"call_{n}", "type": "function",
+                 "function": {"name": fn.get("name", ""), "arguments": fn.get("arguments") or "{}"}}]}}]})
+        finish = choice.get("finish_reason") or ("tool_calls" if msg.get("tool_calls") else "stop")
+        chunks.append({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})
+        if d.get("usage"):
+            chunks.append({**base, "choices": [], "usage": d["usage"]})
+        body = "".join("data: " + json.dumps(c) + "\n\n" for c in chunks) + "data: [DONE]\n\n"
+        raw = body.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+        self.wfile.flush()
+        with LOCK, open(USAGE, "a") as f:
+            f.write(json.dumps({"t": time.time(), "identity": i, "asked": asked, "model": req["model"],
+                                "usage": d.get("usage"), "tool_calls": len(msg.get("tool_calls") or []),
+                                "finish": finish}) + "\n")
 
     def fail(self, code, msg):
         body = json.dumps({"error": {"message": msg, "type": "relay_error", "code": code}}).encode()
