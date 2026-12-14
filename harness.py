@@ -84,18 +84,48 @@ PY
 
 VALIDATE = r"""
 import json, os, sys, zipfile, py_compile
+specs, workdir, marker = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3]
+since = os.path.getmtime(marker) if os.path.exists(marker) else 0
+roots = [workdir] + [r for r in ("/app/output", "/filesystem", "/app/files") if os.path.isdir(r) and r != workdir]
+def resolve(spec):
+    if spec.startswith("/"):
+        return spec
+    direct = os.path.join(workdir, spec)
+    if os.path.exists(direct):
+        return direct
+    tail, hits = spec.rstrip("/"), []
+    for top in roots:
+        for root, dirs, files in os.walk(top):
+            dirs[:] = [d for d in dirs if d not in ("node_modules", "__pycache__", ".git")]
+            for name in (dirs if spec.endswith("/") else files):
+                full = os.path.join(root, name)
+                if full.endswith("/" + tail):
+                    hits.append(full)
+    return max(hits, key=os.path.getmtime) if hits else direct
+members = set()
+for spec in specs:
+    p = resolve(spec.lstrip("!"))
+    if p.lower().endswith(".zip") and os.path.isfile(p):
+        try:
+            members |= {n.rstrip("/").split("/")[-1] for n in zipfile.ZipFile(p).namelist()}
+        except Exception:
+            pass
 out = {}
-for p in json.loads(sys.argv[1]):
+for spec in specs:
+    must_change = spec.startswith("!")
+    name = spec.lstrip("!")
+    p = resolve(name)
     if not os.path.exists(p):
-        out[p] = "missing"; continue
+        out[spec] = "ok (inside the zip)" if name.split("/")[-1] in members else "missing"; continue
     if os.path.isdir(p):
-        out[p] = "ok" if any(os.scandir(p)) else "empty folder"; continue
-    n = os.path.getsize(p)
-    if n == 0:
-        out[p] = "empty file"; continue
+        out[spec] = "ok" if any(os.scandir(p)) else "empty folder"; continue
+    if os.path.getsize(p) == 0:
+        out[spec] = "empty file"; continue
+    if must_change and os.path.getmtime(p) <= since:
+        out[spec] = "unchanged since the task started"; continue
     ext = os.path.splitext(p)[1].lower()
     try:
-        if ext in (".xlsx", ".xlsm", ".docx", ".pptx"):
+        if ext in (".xlsx", ".xlsm", ".docx", ".pptx", ".zip"):
             with zipfile.ZipFile(p) as z:
                 bad = z.testzip()
                 if bad: raise ValueError("corrupt member " + bad)
@@ -109,28 +139,40 @@ for p in json.loads(sys.argv[1]):
             if b"ISO-10303-21" not in open(p, "rb").read(200): raise ValueError("no ISO-10303-21 header")
         elif ext == ".dxf":
             if b"SECTION" not in open(p, "rb").read(4000): raise ValueError("no DXF SECTION")
-        out[p] = "ok"
+        out[spec] = "ok"
     except Exception as e:
-        out[p] = "unreadable: " + str(e)[:160]
+        out[spec] = "unreadable: " + str(e)[:160]
 print(json.dumps(out))
 """
 
-PATH_RE = re.compile(r"(?<![\w.])((?:/app/|\./|[\w-]+/)[\w./-]*\.[A-Za-z0-9]{1,5}|/app/[\w./-]+/)(?=[\s`'\")\],;:]|$)")
-SKIP_EXT = (".com", ".org")
+DELIVERABLE_EXT = (
+    "zip|docx|xlsx|xlsm|pptx|pdf|md|txt|csv|json|yaml|yml|py|ifc|dxf|dwg|html|xml|png|svg"
+)
+PATH_RE = re.compile(
+    r"(?<![\w./-])(/?(?:[\w.-]+/)*[\w.-]*[\w-]\.(?:" + DELIVERABLE_EXT + r")|/?(?:[\w.-]+/)*output/)"
+    r"(?![\w/])",
+    re.IGNORECASE,
+)
+
+
+DELIVER_VERB = re.compile(r"(?i)\b(submit|save|write|deliver|produce|create|issue|put|return)\w*\b[^.\n]{0,60}$")
+INTERNAL = ("word/", "xl/", "ppt/", "docProps/")
 
 
 def mentioned_paths(text: str, workdir: str) -> list[str]:
+  """Paths and file names in the task text, as written; '!' marks ones the task asks to submit."""
+  del workdir
   paths = []
   for m in PATH_RE.finditer(text):
-    p = m.group(1).rstrip(".")
-    if p.endswith(SKIP_EXT) or "<" in p or "*" in p:
+    p = m.group(1)
+    if "<" in p or "*" in p or p.startswith(("http", "www.") + INTERNAL) or "://" in text[max(0, m.start() - 8):m.start()]:
       continue
-    if not p.startswith("/"):
-      p = os.path.normpath(os.path.join(workdir, p))
-      if p.endswith("/") is False and m.group(1).endswith("/"):
-        p += "/"
-    if p not in paths:
+    if DELIVER_VERB.search(text[max(0, m.start() - 80):m.start()]):
+      p = "!" + p
+    if p not in paths and p.lstrip("!") not in [q.lstrip("!") for q in paths]:
       paths.append(p)
+    elif p.startswith("!") and p[1:] in paths:
+      paths[paths.index(p[1:])] = p
   return paths
 
 
@@ -156,18 +198,23 @@ class ContractAgent(engine.Agent):
   async def opening(self, instruction: str) -> str:
     workdir = self.session.workdir
     paths = mentioned_paths(instruction, workdir)
+    await self.sh(f"touch {MARKER}", 30)
     if paths:
-      existing = await self.check(paths)
-      self.required = [p for p, state in existing.items() if state == "missing" or p.endswith("/")]
+      existing = await self.check([p.lstrip("!") for p in paths])
+      self.required = [
+          p for p in paths
+          if existing.get(p.lstrip("!")) == "missing" or p.endswith("output/")
+          or (p.startswith("!") and existing.get(p.lstrip("!")) == "ok")
+      ]
     await self.session.log(f"ple: {len(paths)} paths in task, {len(self.required)} to produce: {self.required[:12]}")
     if not PREFLIGHT:
-      await self.sh(f"touch {MARKER}", 30)
       return instruction
     inventory = await self.sh(INVENTORY.format(workdir=shlex.quote(workdir), marker=MARKER), 120)
     self.has_python = "python modules:" in inventory
     note = ""
     if self.required:
-      note = "\n\nDeliverables this task names that do not exist yet:\n" + "\n".join(f"- {p}" for p in self.required)
+      note = "\n\nFiles the task names that you must create or update:\n" + "\n".join(
+          f"- {p.lstrip('!')}" for p in self.required)
     return (
         f"{instruction}\n\n---\nWorkspace inventory (made by the harness before you start):\n"
         f"{engine.clip(inventory, 12000)}{note}"
@@ -176,14 +223,18 @@ class ContractAgent(engine.Agent):
   async def check(self, paths: list[str]) -> dict[str, str]:
     if not paths:
       return {}
-    cmd = f"python3 -c {shlex.quote(VALIDATE)} {shlex.quote(json.dumps(paths))}"
+    cmd = (
+        f"python3 -c {shlex.quote(VALIDATE)} {shlex.quote(json.dumps(paths))} "
+        f"{shlex.quote(self.session.workdir)} {MARKER}"
+    )
     out = await self.sh(cmd, 120)
     try:
       return json.loads(out.strip().splitlines()[-1])
     except Exception:  # pylint: disable=broad-exception-caught
       states = {}
       for p in paths:
-        probe = await self.sh(f"test -s {shlex.quote(p.rstrip('/'))} && echo ok || echo missing", 30)
+        target = p if p.startswith("/") else os.path.join(self.session.workdir, p)
+        probe = await self.sh(f"test -e {shlex.quote(target.rstrip('/'))} && echo ok || echo missing", 30)
         states[p] = "ok" if probe.strip().endswith("ok") else "missing"
       return states
 
@@ -197,10 +248,12 @@ class ContractAgent(engine.Agent):
       if bad:
         self.gate_rounds += 1
         await self.session.log(f"ple gate round {self.gate_rounds}: {bad}")
-        lines = "\n".join(f"- {p}: {s}" for p, s in bad.items())
+        lines = "\n".join(f"- {p.lstrip('!')}: {s}" for p, s in bad.items())
         return (
             "The harness checked the deliverables the task names and these are not done yet:\n"
-            f"{lines}\nCreate or fix each one at exactly that path, then answer again with your summary."
+            f"{lines}\nCreate or fix each deliverable at exactly that path, then answer again with your summary. If a "
+            "listed name is only an input or an example that the task does not ask you to produce, say so in one line "
+            "and ignore it."
         )
     if AUDIT and not self.audited and (left is None or left > AUDIT_MIN_LEFT_SEC):
       self.audited = True
