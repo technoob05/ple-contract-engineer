@@ -18,6 +18,7 @@ can be ablated:
 | `PLE_GATE` | finds every deliverable the task names (absolute, relative, bare names, members of `submission.zip`, files that must be updated), and before accepting an answer checks that each exists, is non-empty and parses (zip, xlsx, docx, json, py, pdf, dxf, and IFC products that lack geometry) |
 | `PLE_AUDIT` | one audit round: quote every requirement, show evidence from the files, and write an executable `check_constraints.py` with one assert per hard constraint |
 | `PLE_CLOSING` | the final message lists every file produced, for the rubric judge |
+| `PLE_RESAMPLE` (default 6) | an empty turn (no text, no tool call) is asked again with the same context instead of a "continue" nudge; on the Kaggle proxy gpt-oss often calls its builtin `container.exec`, which the server drops |
 
 `PLE_PROMPT` switches the engineer-of-record system prompt; `PLE_MAX_MINUTES` caps a task's time (300 in
 `submission.yaml`, so dev runs fit in a CI job).

@@ -847,7 +847,8 @@ class Agent:
         {"role": "user", "content": await self.opening(self.session.instruction)},
     ]
     # head: the text of an answer cut off at the output limit
-    nudges, head = 0, ""
+    nudges, head, empties = 0, "", 0
+    resample = int(os.environ.get("PLE_RESAMPLE", "6"))
     while True:
       left = self.session.time_left()
       if left is not None and left < self.finish_margin:
@@ -862,6 +863,13 @@ class Agent:
       except CutOff:
         return await self.finish("Time is almost up.")
       arguments = [parse_arguments(call) for call in reply.calls.values()]
+      if not reply.text and not reply.calls and not head and empties < resample:
+        # an empty turn: on some gpt-oss endpoints the model calls a builtin tool
+        # (container.exec) that the server drops; ask again with the same context
+        empties += 1
+        print(f"harness: empty turn, resample {empties}/{resample}", flush=True)
+        continue
+      empties = 0
       if reply.text or reply.calls:
         # A turn with neither (its output went to hidden reasoning, or a content
         # filter stopped it) is not sent back: endpoints refuse an assistant
