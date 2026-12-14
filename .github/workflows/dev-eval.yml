@@ -68,7 +68,8 @@ jobs:
           git clone -q https://github.com/google-research/ple kit-repo
           git -C kit-repo checkout -q "$PLE_KIT_COMMIT"
           uv tool install -q "harbor==$HARBOR_VERSION" --with websockets
-          uv tool install -q kaggle
+          uv tool install -q "kaggle==2.2.5"
+          kaggle --version
       - name: Harness overrides (ablations only)
         if: ${{ inputs.env_overrides != '' }}
         env:
@@ -92,6 +93,7 @@ jobs:
         env:
           KAGGLE_TOKENS: ${{ secrets.KAGGLE_TOKENS }}
         run: |
+          python3 entry/tools/kaggle_proxy_relay.py --check
           RELAY_KEY=$(openssl rand -hex 24)
           echo "::add-mask::$RELAY_KEY"
           echo "RELAY_KEY=$RELAY_KEY" >> "$GITHUB_ENV"

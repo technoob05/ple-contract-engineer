@@ -13,6 +13,7 @@ import hmac
 import http.server
 import json
 import os
+import re
 import socketserver
 import subprocess
 import sys
@@ -40,8 +41,11 @@ def fetch_creds(token: str) -> tuple[str, str]:
         env_file = os.path.join(d, "proxy.env")
         env = {k: v for k, v in os.environ.items() if not k.startswith("KAGGLE_")}
         env.update(KAGGLE_API_TOKEN=token, KAGGLE_CONFIG_DIR=d)
-        subprocess.run(["kaggle", "b", "auth", "-y", "--env-file", env_file], env=env, check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        r = subprocess.run(["kaggle", "b", "auth", "-y", "--env-file", env_file], env=env,
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            msg = re.sub(r"KGAT_\w+", "KGAT_***", (r.stderr or r.stdout).strip())[-400:]
+            raise RuntimeError(f"kaggle b auth exit {r.returncode}: {msg}")
         vals = dict(line.strip().split("=", 1) for line in open(env_file) if "=" in line and not line.startswith("#"))
     clean = {k: v.strip().strip('"').strip("'") for k, v in vals.items()}
     return clean["MODEL_PROXY_URL"].rstrip("/") + "/openapi", clean["MODEL_PROXY_API_KEY"]
@@ -184,8 +188,19 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=4000)
     ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--check", action="store_true", help="authenticate every identity once and exit")
     a = ap.parse_args()
-    Handler.tokens = [t for t in os.environ["KAGGLE_TOKENS"].split(",") if t.strip()]
+    Handler.tokens = [t.strip() for t in re.split(r"[,\s]+", os.environ["KAGGLE_TOKENS"]) if t.strip()]
+    if a.check:
+        ok = 0
+        for i, t in enumerate(Handler.tokens):
+            try:
+                fetch_creds(t)
+                ok += 1
+                print(f"[relay] identity {i} auth ok", file=sys.stderr, flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"[relay] identity {i} auth failed: {e}", file=sys.stderr, flush=True)
+        sys.exit(0 if ok else 1)
     print(f"[relay] :{a.port} identities={len(Handler.tokens)}", file=sys.stderr, flush=True)
     Server((a.host, a.port), Handler).serve_forever()
 
